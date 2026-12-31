@@ -10,7 +10,6 @@ import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
-import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
@@ -26,7 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -57,87 +56,75 @@ private val HotRed = Color(0xFFFF5252)
 private val TextPrimary = Color(0xFFF3F6FC)
 private val TextMuted = Color(0xFF9AA5B8)
 
-private const val PREFS_NAME = "my_game_booster_prefs"
-private const val KEY_GAMES = "saved_games"
-private const val KEY_STOP_APPS = "apps_to_force_stop"
-private const val KEY_DND = "enable_dnd"
-private const val KEY_90HZ = "enable_90hz"
-private const val KEY_GAMEMODE = "enable_game_mode"
-private const val KEY_VOL = "boost_volume"
-private const val KEY_NOTE = "note_"
+private const val PREFS = "my_game_booster_v4"
+private const val K_GAMES = "saved_games"
+private const val K_STOP = "stop_apps"
+private const val K_DND = "dnd"
+private const val K_90HZ = "hz90"
+private const val K_GM = "game_mode"
+private const val K_ANIM = "zero_anim"
+private const val K_VOL = "boost_vol"
+private const val K_SCALE = "downscale"
+private const val K_LAST = "last_report"
 private const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
 
-data class AppEntry(val label: String, val packageName: String)
-enum class ShizukuStatus { NOT_INSTALLED, NOT_RUNNING, PERMISSION_REQUIRED, READY }
-data class SystemStats(
-    val ramUsedMb: Long = 0,
-    val ramTotalMb: Long = 1,
-    val freeGb: Int = 0,
-    val totalGb: Int = 1,
-    val battery: Int = 0,
-    val tempC: Float = 0f,
-    val pingMs: Int? = null
-)
+data class AppEntry(val label: String, val pkg: String)
+enum class SzStatus { NOT_INSTALLED, NOT_RUNNING, NEED_PERM, READY }
+data class SysStats(val ramUsed: Long = 0, val ramAvail: Long = 0, val ramTotal: Long = 1, val freeGb: Int = 0, val totalGb: Int = 1, val bat: Int = 0, val tempC: Float = 0f, val ping: Int? = null)
 
 class MainActivity : ComponentActivity() {
     private var tick by mutableIntStateOf(0)
-    private val permListener = Shizuku.OnRequestPermissionResultListener { _, res ->
+    private val pList = Shizuku.OnRequestPermissionResultListener { _, r ->
         tick++
-        if (res == PackageManager.PERMISSION_GRANTED) Toast.makeText(this, "Shizuku Ready!", Toast.LENGTH_SHORT).show()
+        if (r == PackageManager.PERMISSION_GRANTED) Toast.makeText(this, "Shizuku Ready!", Toast.LENGTH_SHORT).show()
     }
-    private val binderListener = Shizuku.OnBinderReceivedListener { tick++ }
-    private val deadListener = Shizuku.OnBinderDeadListener { tick++ }
+    private val bList = Shizuku.OnBinderReceivedListener { tick++ }
+    private val dList = Shizuku.OnBinderDeadListener { tick++ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {
-            Shizuku.addRequestPermissionResultListener(permListener)
-            Shizuku.addBinderReceivedListener(binderListener)
-            Shizuku.addBinderDeadListener(deadListener)
+            Shizuku.addRequestPermissionResultListener(pList)
+            Shizuku.addBinderReceivedListener(bList)
+            Shizuku.addBinderDeadListener(dList)
         } catch (_: Throwable) {}
-
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = AccentCyan, background = BgDark, surface = CardDark, onBackground = TextPrimary, onSurface = TextPrimary)) {
-                Surface(modifier = Modifier.fillMaxSize(), color = BgDark) {
-                    GameBoosterScreen(tick)
-                }
+                Surface(Modifier.fillMaxSize(), color = BgDark) { BoosterV4Screen(tick) }
             }
         }
     }
-
     override fun onResume() { super.onResume(); tick++ }
     override fun onDestroy() {
         super.onDestroy()
         try {
-            Shizuku.removeRequestPermissionResultListener(permListener)
-            Shizuku.removeBinderReceivedListener(binderListener)
-            Shizuku.removeBinderDeadListener(deadListener)
+            Shizuku.removeRequestPermissionResultListener(pList)
+            Shizuku.removeBinderReceivedListener(bList)
+            Shizuku.removeBinderDeadListener(dList)
         } catch (_: Throwable) {}
     }
 }
 
-private fun checkShizuku(ctx: Context): ShizukuStatus {
-    val ok = try { ctx.packageManager.getPackageInfo(SHIZUKU_PKG, 0); true } catch (_: Exception) { false }
-    if (!ok) return ShizukuStatus.NOT_INSTALLED
+private fun szCheck(ctx: Context): SzStatus {
+    val inst = try { ctx.packageManager.getPackageInfo(SHIZUKU_PKG, 0); true } catch (_: Exception) { false }
+    if (!inst) return SzStatus.NOT_INSTALLED
     return try {
         when {
-            !Shizuku.pingBinder() -> ShizukuStatus.NOT_RUNNING
-            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED -> ShizukuStatus.READY
-            else -> ShizukuStatus.PERMISSION_REQUIRED
+            !Shizuku.pingBinder() -> SzStatus.NOT_RUNNING
+            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED -> SzStatus.READY
+            else -> SzStatus.NEED_PERM
         }
-    } catch (_: Throwable) { ShizukuStatus.NOT_RUNNING }
+    } catch (_: Throwable) { SzStatus.NOT_RUNNING }
 }
 
-private fun runShizuku(cmd: String): Boolean = try {
+private fun szRun(cmd: String): Boolean = try {
     val m = Shizuku::class.java.getDeclaredMethod("newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
     m.isAccessible = true
     val p = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? ShizukuRemoteProcess ?: return false
-    val code = p.waitFor()
-    p.destroy()
-    code == 0
+    val c = p.waitFor(); p.destroy(); c == 0
 } catch (_: Throwable) { false }
 
-private fun loadApps(ctx: Context): List<AppEntry> = try {
+private fun getApps(ctx: Context): List<AppEntry> = try {
     val pm = ctx.packageManager
     pm.getInstalledApplications(PackageManager.GET_META_DATA)
         .filter { it.packageName != ctx.packageName && it.packageName != SHIZUKU_PKG && (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && pm.getLaunchIntentForPackage(it.packageName) != null }
@@ -145,26 +132,26 @@ private fun loadApps(ctx: Context): List<AppEntry> = try {
         .sortedBy { it.label.lowercase() }
 } catch (_: Exception) { emptyList() }
 
-private fun readStats(ctx: Context): SystemStats {
+private fun getStats(ctx: Context): SysStats {
     val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-    val mi = ActivityManager.MemoryInfo()
-    am.getMemoryInfo(mi)
+    val mi = ActivityManager.MemoryInfo(); am.getMemoryInfo(mi)
     val sf = StatFs(Environment.getDataDirectory().path)
     val bi = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     val lvl = bi?.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) ?: 0
     val sc = bi?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
     val t = (bi?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
-    return SystemStats(
-        ramUsedMb = ((mi.totalMem - mi.availMem) / 1048576L).coerceAtLeast(0),
-        ramTotalMb = (mi.totalMem / 1048576L).coerceAtLeast(1),
+    return SysStats(
+        ramUsed = ((mi.totalMem - mi.availMem) / 1048576L).coerceAtLeast(0),
+        ramAvail = (mi.availMem / 1048576L).coerceAtLeast(0),
+        ramTotal = (mi.totalMem / 1048576L).coerceAtLeast(1),
         freeGb = (sf.availableBytes / 1073741824L).toInt(),
         totalGb = (sf.totalBytes / 1073741824L).toInt().coerceAtLeast(1),
-        battery = if (sc > 0) (lvl * 100) / sc else 0,
+        bat = if (sc > 0) (lvl * 100) / sc else 0,
         tempC = t
     )
 }
 
-private suspend fun pingMs(): Int? = withContext(Dispatchers.IO) {
+private suspend fun getPing(): Int? = withContext(Dispatchers.IO) {
     try {
         val s = System.currentTimeMillis()
         Socket().use { it.connect(InetSocketAddress("1.1.1.1", 53), 1200) }
@@ -175,14 +162,13 @@ private suspend fun pingMs(): Int? = withContext(Dispatchers.IO) {
 private fun openInfo(ctx: Context, pkg: String) {
     try {
         ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.fromParts("package", pkg, null)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            data = Uri.fromParts("package", pkg, null); addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         })
     } catch (_: Exception) {}
 }
 
 @Composable
-private fun StatBadge(title: String, value: String, color: Color) {
+private fun StatPill(title: String, value: String, color: Color) {
     Column {
         Text(title, fontSize = 11.sp, color = TextMuted)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -194,7 +180,7 @@ private fun StatBadge(title: String, value: String, color: Color) {
 }
 
 @Composable
-private fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun ToggleItem(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text(title, fontSize = 13.sp, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onChange)
@@ -202,42 +188,46 @@ private fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Un
 }
 
 @Composable
-fun GameBoosterScreen(refreshTick: Int) {
+fun BoosterV4Screen(refreshTick: Int) {
     val ctx = LocalContext.current
-    val prefs = remember { ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+    val prefs = remember { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
 
-    var stats by remember { mutableStateOf(readStats(ctx)) }
-    var shizuku by remember { mutableStateOf(checkShizuku(ctx)) }
-    var apps by remember { mutableStateOf(loadApps(ctx)) }
-    var games by remember { mutableStateOf(prefs.getStringSet(KEY_GAMES, emptySet())?.toSet() ?: emptySet()) }
-    var stopList by remember { mutableStateOf(prefs.getStringSet(KEY_STOP_APPS, emptySet())?.toSet() ?: emptySet()) }
+    var stats by remember { mutableStateOf(getStats(ctx)) }
+    var sz by remember { mutableStateOf(szCheck(ctx)) }
+    var apps by remember { mutableStateOf(getApps(ctx)) }
+    var games by remember { mutableStateOf(prefs.getStringSet(K_GAMES, emptySet())?.toSet() ?: emptySet()) }
+    var stopList by remember { mutableStateOf(prefs.getStringSet(K_STOP, emptySet())?.toSet() ?: emptySet()) }
 
-    var dnd by remember { mutableStateOf(prefs.getBoolean(KEY_DND, true)) }
-    var hz90 by remember { mutableStateOf(prefs.getBoolean(KEY_90HZ, false)) }
-    var gm by remember { mutableStateOf(prefs.getBoolean(KEY_GAMEMODE, true)) }
-    var vol by remember { mutableStateOf(prefs.getBoolean(KEY_VOL, false)) }
+    var dnd by remember { mutableStateOf(prefs.getBoolean(K_DND, true)) }
+    var gm by remember { mutableStateOf(prefs.getBoolean(K_GM, true)) }
+    var hz90 by remember { mutableStateOf(prefs.getBoolean(K_90HZ, false)) }
+    var zeroAnim by remember { mutableStateOf(prefs.getBoolean(K_ANIM, true)) }
+    var vol by remember { mutableStateOf(prefs.getBoolean(K_VOL, false)) }
+    var downscale by remember { mutableStateOf(prefs.getString(K_SCALE, "0.85") ?: "0.85") }
+    var lastReport by remember { mutableStateOf(prefs.getString(K_LAST, "Ready for RMX5313 • Delta Force") ?: "") }
 
     var showAdd by remember { mutableStateOf(false) }
     var showStop by remember { mutableStateOf(false) }
     var hotGame by remember { mutableStateOf<String?>(null) }
-    var status by remember { mutableStateOf("Ready to boost") }
     var busy by remember { mutableStateOf(false) }
 
-    LaunchedEffect(refreshTick) { shizuku = checkShizuku(ctx) }
+    LaunchedEffect(refreshTick) { sz = szCheck(ctx) }
     LaunchedEffect(Unit) {
         while (true) {
-            stats = readStats(ctx).copy(pingMs = pingMs())
-            shizuku = checkShizuku(ctx)
+            stats = getStats(ctx).copy(ping = getPing())
+            sz = szCheck(ctx)
             delay(4000)
         }
     }
 
-    fun launch(pkg: String, force: Boolean = false) {
-        if (!force && stats.tempC >= 39f) { hotGame = pkg; return }
+    fun launchBoost(pkg: String, bypass: Boolean = false) {
+        if (!bypass && stats.tempC >= 39f) { hotGame = pkg; return }
         scope.launch {
             busy = true
-            status = "Boosting..."
+            val beforeAvail = getStats(ctx).ramAvail
+            lastReport = "Boosting RMX5313..."
+
             if (dnd) {
                 try {
                     val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -250,89 +240,127 @@ fun GameBoosterScreen(refreshTick: Int) {
                     am.setStreamVolume(AudioManager.STREAM_MUSIC, (am.getStreamMaxVolume(AudioManager.STREAM_MUSIC) * 0.85f).toInt(), 0)
                 } catch (_: Exception) {}
             }
+
             var stopped = 0
-            if (checkShizuku(ctx) == ShizukuStatus.READY) {
+            if (szCheck(ctx) == SzStatus.READY) {
                 withContext(Dispatchers.IO) {
-                    stopList.filter { it != pkg }.forEach { if (runShizuku("am force-stop $it")) stopped++ }
-                    if (gm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) runShizuku("cmd game mode performance $pkg")
+                    stopList.filter { it != pkg }.forEach { if (szRun("am force-stop $it")) stopped++ }
+                    szRun("pm trim-caches 1G")
+                    if (gm) {
+                        szRun("cmd game mode performance $pkg")
+                        if (downscale != "1.0") szRun("cmd game set --mode 2 --downscale $downscale $pkg")
+                        else szRun("cmd game reset $pkg")
+                    }
+                    if (zeroAnim) {
+                        szRun("settings put global window_animation_scale 0")
+                        szRun("settings put global transition_animation_scale 0")
+                        szRun("settings put global animator_duration_scale 0")
+                    }
                     if (hz90) {
-                        runShizuku("settings put system peak_refresh_rate 90")
-                        runShizuku("settings put system min_refresh_rate 90")
+                        szRun("settings put system peak_refresh_rate 90")
+                        szRun("settings put system min_refresh_rate 90")
                     }
                 }
-                status = "Stopped $stopped apps & boosted!"
-                Toast.makeText(ctx, "Stopped $stopped apps!", Toast.LENGTH_SHORT).show()
+                delay(400)
+                val afterAvail = getStats(ctx).ramAvail
+                val freed = (afterAvail - beforeAvail).coerceAtLeast(0)
+                lastReport = "Stopped $stopped apps • Freed +${freed} MB • Scale ${downscale}x"
+                prefs.edit().putString(K_LAST, lastReport).apply()
+                Toast.makeText(ctx, lastReport, Toast.LENGTH_LONG).show()
             } else {
                 try {
                     val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
                     stopList.filter { it != pkg }.forEach { am.killBackgroundProcesses(it) }
                 } catch (_: Exception) {}
-                status = "Launched (Start Shizuku for Force-Stop)"
+                lastReport = "Start Shizuku for Force-Stop & Downscale"
             }
+
             busy = false
             ctx.packageManager.getLaunchIntentForPackage(pkg)?.let { it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); ctx.startActivity(it) }
         }
     }
 
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(top = 18.dp, bottom = 28.dp)) {
+    fun restoreNormal() {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if (nm.isNotificationPolicyAccessGranted) nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
+            } catch (_: Exception) {}
+            val ok = szCheck(ctx) == SzStatus.READY
+            if (ok) {
+                szRun("settings delete system peak_refresh_rate")
+                szRun("settings delete system min_refresh_rate")
+                szRun("settings put global window_animation_scale 0.5")
+                szRun("settings put global transition_animation_scale 0.5")
+                szRun("settings put global animator_duration_scale 0.5")
+                games.forEach { szRun("cmd game reset $it") }
+            }
+            withContext(Dispatchers.Main) {
+                lastReport = if (ok) "Restored normal settings (DND, Hz, 0.5x Anim)" else "DND off • Start Shizuku to restore all"
+                Toast.makeText(ctx, lastReport, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(top = 18.dp, bottom = 28.dp)) {
         item {
-            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Brush.horizontalGradient(listOf(Color(0xFF1A237E), Color(0xFF004D61)))).padding(16.dp)) {
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Brush.horizontalGradient(listOf(Color(0xFF0D47A1), Color(0xFF006064)))).padding(16.dp)) {
                 Column {
-                    Text("MyGameBooster Pro", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    Text("Realme Note 70 • Smooth 60 FPS", fontSize = 12.sp, color = Color(0xFFB3E5FC))
+                    Text("MyGameBooster v4.0", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("realme Note 70 • RMX5313 • T7250 • Android 16", fontSize = 11.sp, color = Color(0xFFB3E5FC))
                     Spacer(Modifier.height(6.dp))
-                    Text(status, fontSize = 12.sp, color = GoodGreen)
+                    Text(lastReport, fontSize = 12.sp, color = GoodGreen, fontWeight = FontWeight.Medium)
                 }
             }
         }
 
         item {
-            val ratio = (stats.ramUsedMb.toFloat() / stats.ramTotalMb.toFloat()).coerceIn(0f, 1f)
-            val tColor = if (stats.tempC < 36f) GoodGreen else if (stats.tempC < 39f) WarmAmber else HotRed
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF2B1C12)), shape = RoundedCornerShape(14.dp)) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("RMX5313 Anti-Lag Alert", color = WarmAmber, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("Turn OFF +12GB RAM Expansion in Settings → About → RAM for smoother Delta Force 60 FPS!", color = TextPrimary, fontSize = 12.sp)
+                }
+            }
+        }
+
+        item {
+            val ratio = (stats.ramUsed.toFloat() / stats.ramTotal.toFloat()).coerceIn(0f, 1f)
+            val tCol = if (stats.tempC < 36f) GoodGreen else if (stats.tempC < 39f) WarmAmber else HotRed
             Card(colors = CardDefaults.cardColors(containerColor = CardDark), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("RAM: ${stats.ramUsedMb} / ${stats.ramTotalMb} MB", fontSize = 13.sp, color = TextMuted)
+                        Text("RAM: ${stats.ramUsed} / ${stats.ramTotal} MB", fontSize = 13.sp, color = TextMuted)
                         Text("${(ratio * 100).toInt()}%", fontSize = 13.sp, color = AccentCyan, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(6.dp))
                     LinearProgressIndicator(progress = { ratio }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(6.dp)), color = if (ratio > 0.85f) HotRed else AccentCyan, trackColor = Color(0xFF263047))
                     Spacer(Modifier.height(12.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        StatBadge("Temp", "${stats.tempC}°C", tColor)
-                        StatBadge("Battery", "${stats.battery}%", if (stats.battery > 25) GoodGreen else WarmAmber)
-                        StatBadge("Ping", stats.pingMs?.let { "$it ms" } ?: "--", if ((stats.pingMs ?: 999) < 100) GoodGreen else WarmAmber)
+                        StatPill("Temp", "${stats.tempC}°C", tCol)
+                        StatPill("Battery", "${stats.bat}%", if (stats.bat > 25) GoodGreen else WarmAmber)
+                        StatPill("Ping", stats.ping?.let { "$it ms" } ?: "--", if ((stats.ping ?: 999) < 100) GoodGreen else WarmAmber)
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text("Free Storage: ${stats.freeGb} / ${stats.totalGb} GB", fontSize = 12.sp, color = TextMuted)
+                    Text("Free Storage: ${stats.freeGb} / ${stats.totalGb} GB • Free RAM: ${stats.ramAvail} MB", fontSize = 12.sp, color = TextMuted)
                 }
             }
         }
 
         item {
-            val sLabel = when (shizuku) {
-                ShizukuStatus.READY -> "Shizuku Ready"
-                ShizukuStatus.PERMISSION_REQUIRED -> "Allow Needed"
-                ShizukuStatus.NOT_RUNNING -> "Not Running"
-                ShizukuStatus.NOT_INSTALLED -> "Not Installed"
-            }
-            val sColor = if (shizuku == ShizukuStatus.READY) GoodGreen else if (shizuku == ShizukuStatus.NOT_INSTALLED) HotRed else WarmAmber
+            val sTxt = when (sz) { SzStatus.READY -> "Shizuku Ready"; SzStatus.NEED_PERM -> "Allow Needed"; SzStatus.NOT_RUNNING -> "Not Running"; SzStatus.NOT_INSTALLED -> "Not Installed" }
+            val sCol = if (sz == SzStatus.READY) GoodGreen else if (sz == SzStatus.NOT_INSTALLED) HotRed else WarmAmber
             Card(colors = CardDefaults.cardColors(containerColor = CardDark), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Shizuku Engine", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text(sLabel, color = sColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Shizuku Power Engine", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(sTxt, color = sCol, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (shizuku == ShizukuStatus.PERMISSION_REQUIRED) {
-                            Button(onClick = { try { Shizuku.requestPermission(1001) } catch (_: Throwable) {} }, colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)) {
-                                Text("Allow", color = BgDark, fontWeight = FontWeight.Bold)
-                            }
-                        } else if (shizuku == ShizukuStatus.NOT_RUNNING) {
-                            Button(onClick = { ctx.packageManager.getLaunchIntentForPackage(SHIZUKU_PKG)?.let { ctx.startActivity(it) } }, colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)) {
-                                Text("Open Shizuku", color = BgDark, fontWeight = FontWeight.Bold)
-                            }
+                        if (sz == SzStatus.NEED_PERM) {
+                            Button(onClick = { try { Shizuku.requestPermission(1001) } catch (_: Throwable) {} }, colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)) { Text("Allow", color = BgDark, fontWeight = FontWeight.Bold) }
+                        } else if (sz == SzStatus.NOT_RUNNING) {
+                            Button(onClick = { ctx.packageManager.getLaunchIntentForPackage(SHIZUKU_PKG)?.let { ctx.startActivity(it) } }, colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)) { Text("Open Shizuku", color = BgDark, fontWeight = FontWeight.Bold) }
                         }
                         OutlinedButton(onClick = { showStop = true }) { Text("Stop List (${stopList.size})") }
                     }
@@ -343,25 +371,33 @@ fun GameBoosterScreen(refreshTick: Int) {
         item {
             Card(colors = CardDefaults.cardColors(containerColor = CardDark), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("Boost Settings", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    ToggleRow("Do Not Disturb", dnd) {
-                        dnd = it; prefs.edit().putBoolean(KEY_DND, it).apply()
+                    Text("GPU Downscale (Real FPS Boost)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("1.0" to "1.0x", "0.85" to "0.85x", "0.75" to "0.75x").forEach { (v, lbl) ->
+                            val sel = downscale == v
+                            Button(
+                                onClick = { downscale = v; prefs.edit().putString(K_SCALE, v).apply() },
+                                colors = ButtonDefaults.buttonColors(containerColor = if (sel) AccentCyan else Color(0xFF263047)),
+                                modifier = Modifier.weight(1f)
+                            ) { Text(lbl, color = if (sel) BgDark else TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    ToggleItem("Do Not Disturb (Block Pop-ups)", dnd) {
+                        dnd = it; prefs.edit().putBoolean(K_DND, it).apply()
                         if (it) {
                             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                             if (!nm.isNotificationPolicyAccessGranted) ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
                         }
                     }
-                    ToggleRow("Android 15 Game Mode (Shizuku)", gm) { gm = it; prefs.edit().putBoolean(KEY_GAMEMODE, it).apply() }
-                    ToggleRow("Force 90Hz Refresh Rate (Shizuku)", hz90) { hz90 = it; prefs.edit().putBoolean(KEY_90HZ, it).apply() }
-                    ToggleRow("Boost Volume (85%)", vol) { vol = it; prefs.edit().putBoolean(KEY_VOL, it).apply() }
-                    Spacer(Modifier.height(6.dp))
+                    ToggleItem("Android 16 Game Mode (Performance)", gm) { gm = it; prefs.edit().putBoolean(K_GM, it).apply() }
+                    ToggleItem("0x Animations While Gaming", zeroAnim) { zeroAnim = it; prefs.edit().putBoolean(K_ANIM, it).apply() }
+                    ToggleItem("Force 90Hz Display (Shizuku)", hz90) { hz90 = it; prefs.edit().putBoolean(K_90HZ, it).apply() }
+                    ToggleItem("Boost Volume (85%)", vol) { vol = it; prefs.edit().putBoolean(K_VOL, it).apply() }
+                    Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = {
-                            scope.launch(Dispatchers.IO) {
-                                val ok = checkShizuku(ctx) == ShizukuStatus.READY && runShizuku("settings delete system peak_refresh_rate && settings delete system min_refresh_rate")
-                                withContext(Dispatchers.Main) { Toast.makeText(ctx, if (ok) "Hz Restored" else "Start Shizuku first", Toast.LENGTH_SHORT).show() }
-                            }
-                        }, modifier = Modifier.weight(1f)) { Text("Restore Hz", fontSize = 12.sp) }
+                        OutlinedButton(onClick = { restoreNormal() }, modifier = Modifier.weight(1f)) { Text("Restore Normal", fontSize = 12.sp) }
                         OutlinedButton(onClick = { try { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) } catch (_: Exception) {} }, modifier = Modifier.weight(1f)) { Text("Dev Options", fontSize = 12.sp) }
                     }
                 }
@@ -369,36 +405,23 @@ fun GameBoosterScreen(refreshTick: Int) {
         }
 
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2236)), shape = RoundedCornerShape(16.dp)) {
-                Column(Modifier.padding(14.dp)) {
-                    Text("Realme Note 70 Anti-Lag Preset", fontWeight = FontWeight.Bold, color = WarmAmber, fontSize = 14.sp)
-                    Text("Smooth/Low Graphics • Shadows Off • Stable 60 FPS • Turn OFF Dynamic RAM Expansion", fontSize = 12.sp, color = TextPrimary)
-                }
-            }
-        }
-
-        item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("My Games (${games.size})", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                Button(onClick = { apps = loadApps(ctx); showAdd = true }, colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)) {
-                    Text("+ Add Game", color = BgDark, fontWeight = FontWeight.Bold)
-                }
+                Button(onClick = { apps = getApps(ctx); showAdd = true }, colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)) { Text("+ Add Game", color = BgDark, fontWeight = FontWeight.Bold) }
             }
         }
 
         items(games.toList().sorted()) { pkg ->
-            val label = apps.find { it.packageName == pkg }?.label ?: pkg
+            val label = apps.find { it.pkg == pkg }?.label ?: pkg
             Card(colors = CardDefaults.cardColors(containerColor = CardDark), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(label, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { val u = games - pkg; games = u; prefs.edit().putStringSet(KEY_GAMES, u).apply() }) {
-                            Icon(Icons.Default.Delete, "Remove", tint = HotRed)
-                        }
+                        IconButton(onClick = { val u = games - pkg; games = u; prefs.edit().putStringSet(K_GAMES, u).apply() }) { Icon(Icons.Default.Delete, "Remove", tint = HotRed) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { launch(pkg) }, enabled = !busy, colors = ButtonDefaults.buttonColors(containerColor = GoodGreen), modifier = Modifier.weight(1f)) {
-                            Text("Boost & Launch", color = BgDark, fontWeight = FontWeight.Bold)
+                        Button(onClick = { launchBoost(pkg) }, enabled = !busy, colors = ButtonDefaults.buttonColors(containerColor = GoodGreen), modifier = Modifier.weight(1f)) {
+                            Text("BOOST & LAUNCH", color = BgDark, fontWeight = FontWeight.Bold)
                         }
                         OutlinedButton(onClick = { openInfo(ctx, pkg) }) { Text("App Info", fontSize = 12.sp) }
                     }
@@ -411,14 +434,14 @@ fun GameBoosterScreen(refreshTick: Int) {
         AlertDialog(onDismissRequest = { showAdd = false }, containerColor = CardDark, title = { Text("Select Game") }, text = {
             LazyColumn(Modifier.heightIn(max = 320.dp)) {
                 items(apps) { app ->
-                    val on = games.contains(app.packageName)
+                    val on = games.contains(app.pkg)
                     Row(Modifier.fillMaxWidth().clickable {
-                        val u = if (on) games - app.packageName else games + app.packageName
-                        games = u; prefs.edit().putStringSet(KEY_GAMES, u).apply()
+                        val u = if (on) games - app.pkg else games + app.pkg
+                        games = u; prefs.edit().putStringSet(K_GAMES, u).apply()
                     }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = on, onCheckedChange = {
-                            val u = if (it) games + app.packageName else games - app.packageName
-                            games = u; prefs.edit().putStringSet(KEY_GAMES, u).apply()
+                            val u = if (it) games + app.pkg else games - app.pkg
+                            games = u; prefs.edit().putStringSet(K_GAMES, u).apply()
                         })
                         Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -430,23 +453,20 @@ fun GameBoosterScreen(refreshTick: Int) {
     if (showStop) {
         AlertDialog(onDismissRequest = { showStop = false }, containerColor = CardDark, title = { Text("Apps to Force-Stop") }, text = {
             Column {
-                Text("Do NOT select Phone, Messages, WhatsApp or Banking apps.", fontSize = 12.sp, color = WarmAmber)
+                Text("Do NOT select Delta Force, Phone, Meezan Bank, or UBL Digital.", fontSize = 12.sp, color = WarmAmber)
                 Spacer(Modifier.height(6.dp))
                 LazyColumn(Modifier.heightIn(max = 320.dp)) {
                     items(apps) { app ->
-                        val on = stopList.contains(app.packageName)
+                        val on = stopList.contains(app.pkg)
                         Row(Modifier.fillMaxWidth().clickable {
-                            val u = if (on) stopList - app.packageName else stopList + app.packageName
-                            stopList = u; prefs.edit().putStringSet(KEY_STOP_APPS, u).apply()
+                            val u = if (on) stopList - app.pkg else stopList + app.pkg
+                            stopList = u; prefs.edit().putStringSet(K_STOP, u).apply()
                         }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = on, onCheckedChange = {
-                                val u = if (it) stopList + app.packageName else stopList - app.packageName
-                                stopList = u; prefs.edit().putStringSet(KEY_STOP_APPS, u).apply()
+                                val u = if (it) stopList + app.pkg else stopList - app.pkg
+                                stopList = u; prefs.edit().putStringSet(K_STOP, u).apply()
                             })
                             Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            if (shizuku != ShizukuStatus.READY && on) {
-                                TextButton(onClick = { openInfo(ctx, app.packageName) }) { Text("Stop", color = WarmAmber, fontSize = 11.sp) }
-                            }
                         }
                     }
                 }
@@ -456,8 +476,8 @@ fun GameBoosterScreen(refreshTick: Int) {
 
     hotGame?.let { pkg ->
         AlertDialog(onDismissRequest = { hotGame = null }, containerColor = CardDark, title = { Text("Phone is Hot (${stats.tempC}°C)", color = HotRed) },
-            text = { Text("Playing while hot causes lag. Cool down first?") },
-            confirmButton = { TextButton(onClick = { hotGame = null; launch(pkg, true) }) { Text("Launch Anyway", color = WarmAmber) } },
+            text = { Text("Cool down for a few minutes to prevent lag.") },
+            confirmButton = { TextButton(onClick = { hotGame = null; launchBoost(pkg, true) }) { Text("Launch Anyway", color = WarmAmber) } },
             dismissButton = { TextButton(onClick = { hotGame = null }) { Text("Cool Down", color = GoodGreen) } }
         )
     }
