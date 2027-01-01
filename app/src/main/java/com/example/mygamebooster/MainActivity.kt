@@ -65,6 +65,10 @@ private const val K_GM = "game_mode"
 private const val K_ANIM = "zero_anim"
 private const val K_VOL = "boost_vol"
 private const val K_SCALE = "downscale"
+private const val K_SCALED = "is_wm_scaled"
+private const val K_ORIG_W = "orig_w"
+private const val K_ORIG_H = "orig_h"
+private const val K_ORIG_D = "orig_d"
 private const val K_LAST = "last_report"
 private const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
 
@@ -90,7 +94,7 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) {}
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = AccentCyan, background = BgDark, surface = CardDark, onBackground = TextPrimary, onSurface = TextPrimary)) {
-                Surface(Modifier.fillMaxSize(), color = BgDark) { BoosterV4Screen(tick) }
+                Surface(Modifier.fillMaxSize(), color = BgDark) { BoosterV42Screen(tick) }
             }
         }
     }
@@ -188,7 +192,7 @@ private fun ToggleItem(title: String, checked: Boolean, onChange: (Boolean) -> U
 }
 
 @Composable
-fun BoosterV4Screen(refreshTick: Int) {
+fun BoosterV42Screen(refreshTick: Int) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
@@ -205,7 +209,7 @@ fun BoosterV4Screen(refreshTick: Int) {
     var zeroAnim by remember { mutableStateOf(prefs.getBoolean(K_ANIM, true)) }
     var vol by remember { mutableStateOf(prefs.getBoolean(K_VOL, false)) }
     var downscale by remember { mutableStateOf(prefs.getString(K_SCALE, "0.85") ?: "0.85") }
-    var lastReport by remember { mutableStateOf(prefs.getString(K_LAST, "Ready for RMX5313 • Delta Force") ?: "") }
+    var lastReport by remember { mutableStateOf(prefs.getString(K_LAST, "Full-Screen Smooth Ready • RMX5313") ?: "") }
 
     var showAdd by remember { mutableStateOf(false) }
     var showStop by remember { mutableStateOf(false) }
@@ -221,12 +225,41 @@ fun BoosterV4Screen(refreshTick: Int) {
         }
     }
 
+    fun applyFullScreenScale(scaleStr: String) {
+        val f = scaleStr.toFloatOrNull() ?: 1.0f
+        if (f >= 0.99f) {
+            szRun("wm size reset")
+            szRun("wm density reset")
+            prefs.edit().putBoolean(K_SCALED, false).apply()
+            return
+        }
+        val dm = ctx.resources.displayMetrics
+        if (!prefs.getBoolean(K_SCALED, false)) {
+            prefs.edit()
+                .putInt(K_ORIG_W, dm.widthPixels)
+                .putInt(K_ORIG_H, dm.heightPixels)
+                .putInt(K_ORIG_D, dm.densityDpi)
+                .apply()
+        }
+        val ow = prefs.getInt(K_ORIG_W, dm.widthPixels).coerceAtLeast(360)
+        val oh = prefs.getInt(K_ORIG_H, dm.heightPixels).coerceAtLeast(640)
+        val od = prefs.getInt(K_ORIG_D, dm.densityDpi).coerceAtLeast(160)
+        val baseW = minOf(ow, oh)
+        val baseH = maxOf(ow, oh)
+        val newW = (((baseW * f).toInt().coerceAtLeast(480)) / 2) * 2
+        val newH = (((baseH * f).toInt().coerceAtLeast(1066)) / 2) * 2
+        val newD = (od * f).toInt().coerceAtLeast(140)
+        szRun("wm size ${newW}x${newH}")
+        szRun("wm density $newD")
+        prefs.edit().putBoolean(K_SCALED, true).apply()
+    }
+
     fun launchBoost(pkg: String, bypass: Boolean = false) {
         if (!bypass && stats.tempC >= 39f) { hotGame = pkg; return }
         scope.launch {
             busy = true
             val beforeAvail = getStats(ctx).ramAvail
-            lastReport = "Boosting RMX5313..."
+            lastReport = "Boosting & applying ${downscale}x full-screen..."
 
             if (dnd) {
                 try {
@@ -244,13 +277,11 @@ fun BoosterV4Screen(refreshTick: Int) {
             var stopped = 0
             if (szCheck(ctx) == SzStatus.READY) {
                 withContext(Dispatchers.IO) {
+                    szRun("cmd game reset $pkg")
                     stopList.filter { it != pkg }.forEach { if (szRun("am force-stop $it")) stopped++ }
                     szRun("pm trim-caches 1G")
-                    if (gm) {
-                        szRun("cmd game mode performance $pkg")
-                        if (downscale != "1.0") szRun("cmd game set --mode 2 --downscale $downscale $pkg")
-                        else szRun("cmd game reset $pkg")
-                    }
+                    if (gm) szRun("cmd game mode performance $pkg")
+                    applyFullScreenScale(downscale)
                     if (zeroAnim) {
                         szRun("settings put global window_animation_scale 0")
                         szRun("settings put global transition_animation_scale 0")
@@ -261,10 +292,9 @@ fun BoosterV4Screen(refreshTick: Int) {
                         szRun("settings put system min_refresh_rate 90")
                     }
                 }
-                delay(400)
-                val afterAvail = getStats(ctx).ramAvail
-                val freed = (afterAvail - beforeAvail).coerceAtLeast(0)
-                lastReport = "Stopped $stopped apps • Freed +${freed} MB • Scale ${downscale}x"
+                delay(450)
+                val freed = (getStats(ctx).ramAvail - beforeAvail).coerceAtLeast(0)
+                lastReport = "Stopped $stopped apps • +${freed} MB • Full ${downscale}x"
                 prefs.edit().putString(K_LAST, lastReport).apply()
                 Toast.makeText(ctx, lastReport, Toast.LENGTH_LONG).show()
             } else {
@@ -272,7 +302,7 @@ fun BoosterV4Screen(refreshTick: Int) {
                     val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
                     stopList.filter { it != pkg }.forEach { am.killBackgroundProcesses(it) }
                 } catch (_: Exception) {}
-                lastReport = "Start Shizuku for Force-Stop & Downscale"
+                lastReport = "Start Shizuku for Full-Screen Scale & Force-Stop"
             }
 
             busy = false
@@ -288,6 +318,9 @@ fun BoosterV4Screen(refreshTick: Int) {
             } catch (_: Exception) {}
             val ok = szCheck(ctx) == SzStatus.READY
             if (ok) {
+                szRun("wm size reset")
+                szRun("wm density reset")
+                prefs.edit().putBoolean(K_SCALED, false).apply()
                 szRun("settings delete system peak_refresh_rate")
                 szRun("settings delete system min_refresh_rate")
                 szRun("settings put global window_animation_scale 0.5")
@@ -296,7 +329,7 @@ fun BoosterV4Screen(refreshTick: Int) {
                 games.forEach { szRun("cmd game reset $it") }
             }
             withContext(Dispatchers.Main) {
-                lastReport = if (ok) "Restored normal settings (DND, Hz, 0.5x Anim)" else "DND off • Start Shizuku to restore all"
+                lastReport = if (ok) "Restored native screen, Hz, DND & 0.5x Anim" else "DND off • Start Shizuku to restore screen"
                 Toast.makeText(ctx, lastReport, Toast.LENGTH_SHORT).show()
             }
         }
@@ -306,19 +339,10 @@ fun BoosterV4Screen(refreshTick: Int) {
         item {
             Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Brush.horizontalGradient(listOf(Color(0xFF0D47A1), Color(0xFF006064)))).padding(16.dp)) {
                 Column {
-                    Text("MyGameBooster v4.0", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    Text("realme Note 70 • RMX5313 • T7250 • Android 16", fontSize = 11.sp, color = Color(0xFFB3E5FC))
+                    Text("MyGameBooster v4.2", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("Full-Screen Smooth • RMX5313 • T7250 • Android 16", fontSize = 11.sp, color = Color(0xFFB3E5FC))
                     Spacer(Modifier.height(6.dp))
                     Text(lastReport, fontSize = 12.sp, color = GoodGreen, fontWeight = FontWeight.Medium)
-                }
-            }
-        }
-
-        item {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF2B1C12)), shape = RoundedCornerShape(14.dp)) {
-                Column(Modifier.padding(14.dp)) {
-                    Text("RMX5313 Anti-Lag Alert", color = WarmAmber, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Text("Turn OFF +12GB RAM Expansion in Settings → About → RAM for smoother Delta Force 60 FPS!", color = TextPrimary, fontSize = 12.sp)
                 }
             }
         }
@@ -371,16 +395,17 @@ fun BoosterV4Screen(refreshTick: Int) {
         item {
             Card(colors = CardDefaults.cardColors(containerColor = CardDark), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("GPU Downscale (Real FPS Boost)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("Full-Screen Smooth Scale (No Black Bars)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("1.0" to "1.0x", "0.85" to "0.85x", "0.75" to "0.75x").forEach { (v, lbl) ->
+                        listOf("1.0" to "1.0x Normal", "0.85" to "0.85x Smooth", "0.75" to "0.75x Max").forEach { (v, lbl) ->
                             val sel = downscale == v
                             Button(
                                 onClick = { downscale = v; prefs.edit().putString(K_SCALE, v).apply() },
                                 colors = ButtonDefaults.buttonColors(containerColor = if (sel) AccentCyan else Color(0xFF263047)),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                                 modifier = Modifier.weight(1f)
-                            ) { Text(lbl, color = if (sel) BgDark else TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            ) { Text(lbl, color = if (sel) BgDark else TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                         }
                     }
                     Spacer(Modifier.height(10.dp))
@@ -397,7 +422,9 @@ fun BoosterV4Screen(refreshTick: Int) {
                     ToggleItem("Boost Volume (85%)", vol) { vol = it; prefs.edit().putBoolean(K_VOL, it).apply() }
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { restoreNormal() }, modifier = Modifier.weight(1f)) { Text("Restore Normal", fontSize = 12.sp) }
+                        Button(onClick = { restoreNormal() }, colors = ButtonDefaults.buttonColors(containerColor = WarmAmber), modifier = Modifier.weight(1f)) {
+                            Text("Restore Normal", color = BgDark, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
                         OutlinedButton(onClick = { try { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) } catch (_: Exception) {} }, modifier = Modifier.weight(1f)) { Text("Dev Options", fontSize = 12.sp) }
                     }
                 }
